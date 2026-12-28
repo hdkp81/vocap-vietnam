@@ -220,6 +220,8 @@ const api: LexisApi = {
   onWordsUpdated: (fn: (patches: WordMetaPatch[]) => void) =>
     subscribe<WordMetaPatch[]>('words-updated', fn),
   onCollapsed: (fn: (collapsed: boolean) => void) => subscribe<boolean>('collapsed', fn),
+  onWindowVisible: (fn: (visible: boolean) => void) => subscribe<boolean>('window-visible', fn),
+  onRotateTick: (fn: () => void) => subscribe<void>('rotate-tick', () => fn()),
   onPause: (fn: (paused: boolean) => void) => subscribe<boolean>('pause', fn),
   onWalkmanCmd: (fn: (cmd: 'open' | 'toggle' | 'next' | 'prev') => void) =>
     subscribe<'open' | 'toggle' | 'next' | 'prev'>('walkman-cmd', fn),

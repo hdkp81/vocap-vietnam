@@ -150,6 +150,7 @@ function onAppContextMenu(ev: MouseEvent): void {
   const sel = window.getSelection()?.toString().trim()
   if (sel) return
   ev.preventDefault()
+  app.capsuleHovered.value = false
   void window.api.showContextMenu()
 }
 </script>

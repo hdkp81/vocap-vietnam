@@ -31,6 +31,8 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   notarize: false
   category: public.app-category.education
+  extendInfo:
+    NSAppSleepDisabled: true
   target:
     - target: dmg
       arch:
