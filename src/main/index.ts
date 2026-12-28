@@ -70,6 +70,8 @@ if (!hasCustomUserData) {
 }
 app.setName('Vocap')
 configureMacKeychainPolicyBeforeReady()
+app.commandLine.appendSwitch('disable-background-timer-throttling')
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-transparent-visuals')
 }
@@ -160,6 +162,8 @@ let bootstrapPromise: Promise<void> | null = null
 
 let collapsed = true
 let hideByBoss = false
+let lastSentWindowVisible: boolean | null = null
+let lastSentPaused = false
 let overlayOpen = false
 let nativeDialogOpen = false
 let walkmanActive = false
@@ -356,7 +360,22 @@ function send(channel: string, data: unknown): void {
   }
 }
 
+function isWindowEffectivelyVisible(): boolean {
+  if (!win || win.isDestroyed() || !win.isVisible()) return false
+  if (process.platform === 'darwin' && app.isHidden()) return false
+  return true
+}
+
+function syncWindowVisibleToRenderer(force = false): void {
+  const visible = isWindowEffectivelyVisible()
+  if (force || lastSentWindowVisible !== visible) {
+    lastSentWindowVisible = visible
+    send('window-visible', visible)
+  }
+}
+
 function buildState(): AppState {
+  const windowVisible = isWindowEffectivelyVisible()
   if (isLocalMode()) {
     return {
       settings: store.settings,
@@ -372,6 +391,7 @@ function buildState(): AppState {
       localBooks: localProvider.getLocalBooks(),
       cache: localProvider.getCacheStats(),
       collapsed,
+      windowVisible,
       appVersion: app.getVersion()
     }
   }
@@ -389,6 +409,7 @@ function buildState(): AppState {
     localBooks: [],
     cache: assets.getCacheStats(),
     collapsed,
+    windowVisible,
     appVersion: app.getVersion()
   }
 }
@@ -1842,7 +1863,18 @@ function createWindow(): void {
   }
 
   win.on('closed', () => {
+    lastSentWindowVisible = null
     win = null
+  })
+
+  win.on('show', () => {
+    syncWindowVisibleToRenderer(true)
+    updateTrayMenu()
+  })
+
+  win.on('hide', () => {
+    syncWindowVisibleToRenderer(true)
+    updateTrayMenu()
   })
 
   win.on('blur', () => {
@@ -1860,8 +1892,10 @@ function createWindow(): void {
   })
 
   win.webContents.on('did-finish-load', () => {
+    lastSentPaused = false
     send('init', buildState())
     send('collapsed', collapsed)
+    syncWindowVisibleToRenderer(true)
     if (!isLocalMode()) {
       if (store.session) {
         Promise.allSettled([
@@ -3846,6 +3880,19 @@ app.whenReady().then(() => {
     }
   }, 150)
 
+  // Keep macOS menu bar word ticker rotating reliably while the floating window is hidden
+  if (process.platform === 'darwin') {
+    setInterval(() => {
+      if (!win || win.isDestroyed()) return
+      const visible = isWindowEffectivelyVisible()
+      syncWindowVisibleToRenderer()
+      if (visible) return
+      const mode = store.settings.macMenuBarMode
+      if (!mode || mode === 'off') return
+      send('rotate-tick', undefined)
+    }, 1000)
+  }
+
   // Fullscreen presentation auto-hide + idle pause
   setInterval(() => {
     if (!win || win.isDestroyed()) return
@@ -3857,10 +3904,19 @@ app.whenReady().then(() => {
       win.showInactive()
       keepTopmost()
     }
-    if (!store.settings.pauseWhenIdle) return
+    if (!store.settings.pauseWhenIdle) {
+      if (lastSentPaused) {
+        lastSentPaused = false
+        send('pause', false)
+      }
+      return
+    }
     try {
       const isIdle = powerMonitor.getSystemIdleTime() > store.settings.idleSeconds
-      send('pause', isIdle)
+      if (isIdle !== lastSentPaused) {
+        lastSentPaused = isIdle
+        send('pause', isIdle)
+      }
     } catch {
       // ignore
     }

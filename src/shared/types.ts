@@ -742,6 +742,7 @@ export interface AppState {
   localBooks: LocalWordBookMeta[]
   cache: CacheStats
   collapsed?: boolean
+  windowVisible?: boolean
   appVersion?: string
 }
 
@@ -1039,6 +1040,8 @@ export interface LexisApi {
   onInit: (fn: (state: AppState) => void) => () => void
   onWordsUpdated: (fn: (patches: WordMetaPatch[]) => void) => () => void
   onCollapsed: (fn: (collapsed: boolean) => void) => () => void
+  onWindowVisible: (fn: (visible: boolean) => void) => () => void
+  onRotateTick: (fn: () => void) => () => void
   onPause: (fn: (paused: boolean) => void) => () => void
   onWalkmanCmd: (fn: (cmd: 'open' | 'toggle' | 'next' | 'prev') => void) => () => void
   onOpenSettings: (fn: () => void) => () => void

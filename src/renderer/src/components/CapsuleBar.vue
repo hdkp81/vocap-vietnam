@@ -248,6 +248,7 @@ function onWalkmanNext(): void {
 
 onUnmounted(() => {
   if (delayedSyncTimer) clearTimeout(delayedSyncTimer)
+  emit('hoverChange', false)
   onDragAbort()
 })
 </script>

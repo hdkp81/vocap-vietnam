@@ -104,8 +104,11 @@ export function useLexisApp() {
 
   const state = ref<AppState | null>(null)
   const collapsed = ref(true)
+  const windowVisible = ref(true)
   const paused = ref(false)
   const capsuleHovered = ref(false)
+  const isMacPlatform =
+    typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
   const mode = ref<StudyMode>('recall')
   const tab = ref<DetailTab>('senses')
   const queueScope = ref<QueueScope>('daily')
@@ -1048,6 +1051,10 @@ export function useLexisApp() {
     if (typeof next.collapsed === 'boolean') {
       collapsed.value = next.collapsed
     }
+    if (typeof next.windowVisible === 'boolean') {
+      windowVisible.value = next.windowVisible
+      if (!next.windowVisible) capsuleHovered.value = false
+    }
     rebuildQueue(preserveCurrent)
     if (next.capabilities.hasRemoteCatalog) {
       prefetchUpcoming(8)
@@ -1270,7 +1277,7 @@ export function useLexisApp() {
   watch(
     () => currentWord.value?.id,
     async (id) => {
-      if (!walkman.isPlaying.value) {
+      if (windowVisible.value && !walkman.isPlaying.value && activeDrawer.value === 'none') {
         audio.stop()
       }
       if (id == null) return
@@ -1287,6 +1294,7 @@ export function useLexisApp() {
         }
       }
       if (
+        windowVisible.value &&
         !collapsed.value &&
         activeDrawer.value === 'none' &&
         !walkman.isPlaying.value &&
@@ -1304,7 +1312,13 @@ export function useLexisApp() {
       audio.stop()
     }
     if (m === 'quiz') ensureQuiz()
-    if (m === 'spell' && currentWord.value && !collapsed.value && activeDrawer.value === 'none') {
+    if (
+      m === 'spell' &&
+      currentWord.value &&
+      windowVisible.value &&
+      !collapsed.value &&
+      activeDrawer.value === 'none'
+    ) {
       void audio.playWord(currentWord.value, state.value?.settings.accent || 'US')
     }
   })
@@ -1447,12 +1461,41 @@ export function useLexisApp() {
   let offInit: (() => void) | null = null
   let offWordsUpdated: (() => void) | null = null
   let offCollapsed: (() => void) | null = null
+  let offWindowVisible: (() => void) | null = null
+  let offRotateTick: (() => void) | null = null
   let offPause: (() => void) | null = null
   let offWalkmanCmd: (() => void) | null = null
   let offOpenSettings: (() => void) | null = null
   let offSelectSkin: (() => void) | null = null
   let offPatchSettings: (() => void) | null = null
   let offOpenAiLookup: (() => void) | null = null
+
+  function canAutoRotateWord(): boolean {
+    if (!state.value || paused.value || walkman.active.value || queue.value.length <= 1) {
+      return false
+    }
+    if (!windowVisible.value) {
+      return (
+        isMacPlatform &&
+        Boolean(
+          state.value.settings.macMenuBarMode && state.value.settings.macMenuBarMode !== 'off'
+        )
+      )
+    }
+    return collapsed.value && activeDrawer.value === 'none' && !capsuleHovered.value
+  }
+
+  function tryRotateWord(): void {
+    if (!canAutoRotateWord() || !state.value) return
+    const every = Math.max(2, Number(state.value.settings.interval) || 8) * 1000
+    if (Date.now() - lastRotateAt < every) return
+    lastRotateAt = Date.now()
+    if (queue.value.length > 0) {
+      idx.value = (idx.value + 1) % queue.value.length
+      revealed.value = false
+      quiz.value = null
+    }
+  }
 
   onMounted(async () => {
     offInit = window.api.onInit((st) => {
@@ -1464,6 +1507,7 @@ export function useLexisApp() {
     offCollapsed = window.api.onCollapsed((v) => {
       const wasCollapsed = collapsed.value
       collapsed.value = v
+      capsuleHovered.value = false
       if (v) {
         activeDrawer.value = 'none'
         drawerStack.value = []
@@ -1480,6 +1524,7 @@ export function useLexisApp() {
         const targetId = currentWord.value?.id
         setTimeout(() => {
           if (
+            windowVisible.value &&
             !collapsed.value &&
             activeDrawer.value === 'none' &&
             !walkman.active.value &&
@@ -1492,6 +1537,15 @@ export function useLexisApp() {
           }
         }, 60)
       }
+    })
+    offWindowVisible = window.api.onWindowVisible((visible) => {
+      windowVisible.value = visible
+      if (!visible) {
+        capsuleHovered.value = false
+      }
+    })
+    offRotateTick = window.api.onRotateTick(() => {
+      tryRotateWord()
     })
     offPause = window.api.onPause((p) => {
       paused.value = p
@@ -1545,30 +1599,16 @@ export function useLexisApp() {
     if (typeof state.value.collapsed === 'boolean') {
       collapsed.value = state.value.collapsed
     }
+    if (typeof state.value.windowVisible === 'boolean') {
+      windowVisible.value = state.value.windowVisible
+      if (!state.value.windowVisible) capsuleHovered.value = false
+    }
     rebuildQueue(false)
 
     window.addEventListener('keydown', handleKeydown)
 
-    // Capsule word rotation interval (disabled whenever Walkman is active!)
-    rotateTimer = setInterval(() => {
-      if (
-        !state.value ||
-        !collapsed.value ||
-        paused.value ||
-        capsuleHovered.value ||
-        activeDrawer.value !== 'none' ||
-        walkman.active.value
-      ) {
-        return
-      }
-      const every = Math.max(2, Number(state.value.settings.interval) || 8) * 1000
-      if (Date.now() - lastRotateAt < every) return
-      lastRotateAt = Date.now()
-      if (queue.value.length > 0) {
-        idx.value = (idx.value + 1) % queue.value.length
-        revealed.value = false
-      }
-    }, 1000)
+    // Capsule / macOS menu bar word rotation interval (disabled whenever Walkman is active!)
+    rotateTimer = setInterval(tryRotateWord, 1000)
 
     // Duration report every 5 minutes (cloud when logged in, local always)
     durationTimer = setInterval(() => {
@@ -1587,6 +1627,8 @@ export function useLexisApp() {
     offInit?.()
     offWordsUpdated?.()
     offCollapsed?.()
+    offWindowVisible?.()
+    offRotateTick?.()
     offPause?.()
     offWalkmanCmd?.()
     offOpenSettings?.()
@@ -1603,6 +1645,7 @@ export function useLexisApp() {
   return {
     state,
     collapsed,
+    windowVisible,
     paused,
     capsuleHovered,
     mode,
