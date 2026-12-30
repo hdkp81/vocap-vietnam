@@ -62,10 +62,24 @@ import {
   configureMacKeychainPolicyBeforeReady,
   migrateLegacyMacKeychainSecrets
 } from './secretStorage'
+import {
+  buildWinLoginItemArgs,
+  extractUserDataFromToken,
+  formatWinUserDataLoginArg,
+  resolveCustomUserDataDir
+} from './userDataArgs'
 
-// Keep userData path consistent ('vocap') across platforms while displaying 'Vocap' in OS menus, Dock, and Force Quit
-const hasCustomUserData = process.argv.some((a) => a.startsWith('--user-data-dir'))
-if (!hasCustomUserData) {
+// Keep userData path consistent ('vocap') across platforms while displaying 'Vocap' in OS menus, Dock, and Force Quit.
+// Supports both `--user-data-dir=PATH` and `--user-data-dir PATH`, resolved to an absolute path before lock & secret setup.
+const customUserDataDir = resolveCustomUserDataDir(process.argv, {
+  switchFallback: app.commandLine.getSwitchValue('user-data-dir')
+})
+if (customUserDataDir) {
+  if (app.commandLine.getSwitchValue('user-data-dir') !== customUserDataDir) {
+    app.commandLine.appendSwitch('user-data-dir', customUserDataDir)
+  }
+  app.setPath('userData', customUserDataDir)
+} else {
   app.setPath('userData', path.join(app.getPath('appData'), 'vocap'))
 }
 app.setName('Vocap')
@@ -693,22 +707,90 @@ function registerWalkmanGlobalHotkeys(): void {
   }
 }
 
-function applySideEffects(syncLoginItem = false): void {
+function syncAutoStartLoginItem(mode: 'startup' | 'toggle'): void {
+  if (!app.isPackaged) return
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return
+  try {
+    if (process.platform === 'win32') {
+      const loginArgs = buildWinLoginItemArgs(customUserDataDir)
+      if (store.settings.autoStart) {
+        if (mode === 'startup') {
+          const cur = app.getLoginItemSettings({ path: process.execPath, args: loginArgs })
+          if (!cur.openAtLogin) {
+            const userItems = (cur.launchItems || []).filter((it) => it.scope === 'user')
+            const keepDisabled =
+              userItems.length > 0 && userItems.every((it) => it.enabled === false)
+            app.setLoginItemSettings({
+              openAtLogin: true,
+              path: process.execPath,
+              args: loginArgs,
+              enabled: !keepDisabled
+            })
+          }
+        } else {
+          app.setLoginItemSettings({
+            openAtLogin: true,
+            path: process.execPath,
+            args: loginArgs,
+            enabled: true
+          })
+        }
+      } else if (mode === 'toggle') {
+        if (loginArgs.length > 0) {
+          app.setLoginItemSettings({
+            openAtLogin: false,
+            path: process.execPath,
+            args: loginArgs
+          })
+        }
+        app.setLoginItemSettings({ openAtLogin: false, path: process.execPath })
+        const cur = app.getLoginItemSettings({ path: process.execPath })
+        for (const item of cur.launchItems || []) {
+          if (item.scope !== 'user') continue
+          app.setLoginItemSettings({
+            openAtLogin: false,
+            name: item.name,
+            path: item.path,
+            args: item.args
+          })
+          const requotedArgs = (item.args || []).map((a) => {
+            const extracted = extractUserDataFromToken(a)
+            return extracted ? formatWinUserDataLoginArg(extracted) : a
+          })
+          app.setLoginItemSettings({
+            openAtLogin: false,
+            name: item.name,
+            path: item.path,
+            args: requotedArgs
+          })
+        }
+      }
+      return
+    }
+
+    // macOS (SMAppService)
+    if (store.settings.autoStart) {
+      if (mode === 'startup') {
+        const cur = app.getLoginItemSettings()
+        if (!cur.openAtLogin && cur.status === 'not-registered') {
+          app.setLoginItemSettings({ openAtLogin: true })
+        }
+      } else {
+        app.setLoginItemSettings({ openAtLogin: true })
+      }
+    } else if (mode === 'toggle') {
+      app.setLoginItemSettings({ openAtLogin: false })
+    }
+  } catch {
+    // sandboxed or restricted environments may reject login item settings
+  }
+}
+
+function applySideEffects(loginItemMode: 'none' | 'startup' | 'toggle' = 'none'): void {
   if (!win || win.isDestroyed()) return
   win.setContentProtection(!!store.settings.contentProtection)
-  if (
-    (syncLoginItem || store.settings.autoStart) &&
-    (process.platform === 'darwin' || process.platform === 'win32')
-  ) {
-    try {
-      if (store.settings.autoStart) {
-        app.setLoginItemSettings({ openAtLogin: true })
-      } else {
-        app.setLoginItemSettings({ openAtLogin: false })
-      }
-    } catch {
-      // sandboxed or restricted environments may reject login item settings
-    }
+  if (loginItemMode !== 'none') {
+    syncAutoStartLoginItem(loginItemMode)
   }
   registerBossShortcut()
   registerAiLookupShortcut()
@@ -2807,7 +2889,7 @@ function registerIpc(): void {
     if (merged.skin && Object.keys(merged).length === 1) {
       updateTrayMenu()
     } else {
-      applySideEffects(loginItemChanged)
+      applySideEffects(loginItemChanged ? 'toggle' : 'none')
     }
     return store.settings
   })
@@ -3713,6 +3795,7 @@ app.on('activate', () => {
 })
 
 app.on('before-quit', (event) => {
+  if (!gotSingleInstanceLock) return
   isQuitting = true
   const hasPendingProcess =
     !isLocalMode() &&
@@ -3774,7 +3857,7 @@ app.whenReady().then(() => {
   setupApplicationMenu()
   createWindow()
   createTray()
-  applySideEffects()
+  applySideEffects('startup')
 
   // Keep Vocap clear of the macOS Dock / taskbar when monitors or Dock placement change
   screen.on('display-metrics-changed', (_ev, _display, changedMetrics) => {
@@ -3803,7 +3886,8 @@ app.whenReady().then(() => {
     setSkippedVersion: (v) => {
       store.settings.skippedUpdateVersion = v
       store.saveSettings()
-    }
+    },
+    customUserDataDir
   })
 
   // Silent non-intrusive update check (6s after startup, cached for 12h)
@@ -3924,6 +4008,7 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  if (!gotSingleInstanceLock) return
   globalShortcut.unregisterAll()
   aiClient.abortAll()
   assets?.flushCaches()

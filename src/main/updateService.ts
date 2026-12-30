@@ -38,6 +38,7 @@ let statusListeners: Array<(info: UpdateCheckInfo) => void> = []
 let setQuittingFn: ((v: boolean) => void) | null = null
 let readSkippedVersionFn: (() => string) | null = null
 let writeSkippedVersionFn: ((v: string) => void) | null = null
+let customUserDataDirForRelaunch: string | null = null
 let memInfo: UpdateCheckInfo | null = null
 
 function isMac(): boolean {
@@ -262,11 +263,13 @@ export function initUpdateService(opts: {
   setQuitting: (quitting: boolean) => void
   getSkippedVersion: () => string
   setSkippedVersion: (v: string) => void
+  customUserDataDir?: string | null
 }): void {
   statusListeners = [opts.onStatus]
   setQuittingFn = opts.setQuitting
   readSkippedVersionFn = opts.getSkippedVersion
   writeSkippedVersionFn = opts.setSkippedVersion
+  customUserDataDirForRelaunch = opts.customUserDataDir || null
 
   if (initialized) return
   initialized = true
@@ -538,7 +541,7 @@ export async function installAppUpdate(): Promise<{ ok: boolean; error?: string 
     }
     setQuittingFn?.(true)
     try {
-      await installMacZipAndRelaunch(lastDownloadedFile)
+      await installMacZipAndRelaunch(lastDownloadedFile, customUserDataDirForRelaunch)
       return { ok: true }
     } catch (err) {
       setQuittingFn?.(false)

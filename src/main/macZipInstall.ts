@@ -27,6 +27,7 @@ function buildMacRelaunchScript(): string {
     'old_pid="$2"',
     'backup_path="$3"',
     'staging_path="$4"',
+    'user_data_dir="$5"',
     'i=0',
     `while [ "$i" -lt ${RELAUNCH_WAIT_MAX_ATTEMPTS} ] && kill -0 "$old_pid" 2>/dev/null; do`,
     `  sleep ${RELAUNCH_WAIT_INTERVAL_SECONDS}`,
@@ -34,7 +35,11 @@ function buildMacRelaunchScript(): string {
     'done',
     `[ -n "$backup_path" ] && ${BIN_RM} -rf "$backup_path" 2>/dev/null || true`,
     `[ -n "$staging_path" ] && ${BIN_RM} -rf "$staging_path" 2>/dev/null || true`,
-    `${BIN_OPEN} -n "$app_path"`
+    'if [ -n "$user_data_dir" ]; then',
+    `  ${BIN_OPEN} -n "$app_path" --args "--user-data-dir=$user_data_dir"`,
+    'else',
+    `  ${BIN_OPEN} -n "$app_path"`,
+    'fi'
   ].join('\n')
 }
 
@@ -42,12 +47,22 @@ function scheduleMacRelaunch(
   destApp: string,
   pid: number = process.pid,
   backupPath = '',
-  stagingPath = ''
+  stagingPath = '',
+  customUserDataDir = ''
 ): void {
   const script = buildMacRelaunchScript()
   const child = spawn(
     BIN_SH,
-    ['-c', script, 'vocap-relaunch', destApp, String(pid), backupPath, stagingPath],
+    [
+      '-c',
+      script,
+      'vocap-relaunch',
+      destApp,
+      String(pid),
+      backupPath,
+      stagingPath,
+      customUserDataDir
+    ],
     {
       detached: true,
       stdio: 'ignore'
@@ -113,7 +128,10 @@ async function movePath(src: string, dest: string): Promise<void> {
   }
 }
 
-export async function installMacZipAndRelaunch(zipPath: string): Promise<void> {
+export async function installMacZipAndRelaunch(
+  zipPath: string,
+  customUserDataDir?: string | null
+): Promise<void> {
   if (!fs.existsSync(zipPath)) {
     throw new Error(`更新包不存在：${zipPath}`)
   }
@@ -174,7 +192,7 @@ export async function installMacZipAndRelaunch(zipPath: string): Promise<void> {
     // Clean staging now; let the detached relaunch script remove backup after the running process exits
     await removeTreeNative(staging)
     handedOffToRelaunch = true
-    scheduleMacRelaunch(destApp, process.pid, backup, staging)
+    scheduleMacRelaunch(destApp, process.pid, backup, staging, customUserDataDir || '')
     app.quit()
   } finally {
     if (!handedOffToRelaunch) {
